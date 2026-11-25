@@ -10,6 +10,7 @@ refusal when the evidence isn't there.
 Every model runs locally. After a one-time online preparation step, the
 application needs no internet at all.
 
+https://nexgen-coders-rag.onrender.com
 ---
 
 ## Contents
