@@ -632,10 +632,11 @@ class VectorStore:
             )
             moved = cursor.rowcount
             self._conn.execute("DELETE FROM collections WHERE name = ?", (old,))
-            self._conn.execute(
-                "INSERT OR IGNORE INTO collections(name, created_at) VALUES(?,?)",
-                (cleaned, datetime.now(timezone.utc).isoformat()),
-            )
+            if cleaned != DEFAULT_COLLECTION:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO collections(name, created_at) VALUES(?,?)",
+                    (cleaned, datetime.now(timezone.utc).isoformat()),
+                )
             self._conn.commit()
         logger.info("Collection renamed %s -> %s (%d source(s) moved)", old, cleaned, moved)
         return moved
