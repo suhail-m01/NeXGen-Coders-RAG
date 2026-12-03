@@ -1220,7 +1220,10 @@ def rename_collection(
         raise HTTPException(status_code=404,
                             detail={"error": f"No collection '{name}'."})
     new_name = _clean_collection_name(payload.name)
-    if new_name.lower() != name.lower() and store.collection_exists(new_name):
+    if new_name.lower() != name.lower() and (
+        new_name.lower() == DEFAULT_COLLECTION.lower()
+        or store.collection_exists(new_name)
+    ):
         raise HTTPException(
             status_code=409,
             detail={"error": f"A collection named '{new_name}' already exists."},

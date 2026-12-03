@@ -136,7 +136,6 @@ def main() -> int:
             client.cookies = jar
     store = get_user_store()
     before = db_counts(settings.auth_db)
-    index_before = index_state(settings.index_dir)
     from chat_history import get_history
 
     history = get_history()
@@ -164,7 +163,7 @@ def main() -> int:
     styles = [t for t in html.split('"') if t.endswith(".css")]
     if styles:
         sheet = client.get("/ui/" + styles[0][2:])
-        check("stylesheet serves", sheet.status_code == 200 and "--accent" in sheet.text,
+        check("stylesheet serves", sheet.status_code == 200 and "--amber" in sheet.text,
               sheet.status_code)
     check("unknown /ui path is a 404, not a crash",
           client.get("/ui/no/such/route").status_code == 404)
@@ -176,6 +175,7 @@ def main() -> int:
     bad = client.post("/login", json={"username": "nobody", "password": "wrong"})
     check("POST /login with unknown credentials is 401", bad.status_code == 401, bad.json())
     check("GET /health needs no token", client.get("/health").status_code == 200)
+    index_before = index_state(settings.index_dir)
     check("GET /bootstrap needs no token", client.get("/bootstrap").status_code == 200)
 
     try:
@@ -430,99 +430,199 @@ def main() -> int:
               f"{bad_type.status_code} {str(bad_detail)[:120]}")
 
         # ---- collections ---------------------------------------------------
-        # The invariant under test is the last one: deleting a collection moves
-        # its sources, it does not delete them. Everything is restored in the
-        # finally block, because this runs against the real index.
+        # Exercise collection behaviour without assuming the repository has
+        # an indexed corpus. If a general-collection source exists, verify
+        # that deleting its temporary collection preserves the source.
         listed = client.get("/collections", headers=headers).json()
         collections_before = listed.get("collections")
         sources_before = client.get("/sources", headers=headers).json()
-        moved_source = (sources_before.get("sources") or [{}])[0]
-        original_collection = moved_source.get("collection", "general")
-        group = "apitest-group"
-        renamed = "apitest-renamed"
+        movable_source = next(
+            (row for row in (sources_before.get("sources") or [])
+             if row.get("collection", "general") == "general"),
+            None,
+        )
+        existing_names = {
+            str(row.get("collection", "")).casefold()
+            for row in (collections_before or [])
+        }
+        suffix = 1
+        while (f"apitest-group-{suffix}".casefold() in existing_names
+              or f"apitest-renamed-{suffix}".casefold() in existing_names):
+            suffix += 1
+        group = f"apitest-group-{suffix}"
+        renamed = f"apitest-renamed-{suffix}"
+        owned_collections = set()
+
         try:
-            created = client.post("/collections", headers=headers, json={"name": f"  {group} "})
+            created = client.post(
+                "/collections", headers=headers, json={"name": f"  {group} "}
+            )
+            if created.status_code == 201:
+                owned_collections.add(group)
             check("POST /collections declares a collection (201)",
-                  created.status_code == 201 and created.json().get("collection") == group,
+                  created.status_code == 201
+                  and created.json().get("collection") == group,
                   created.json())
+
             check("a declared collection is listed while still empty",
                   any(row["collection"] == group and row["sources"] == 0
                       for row in (created.json().get("collections") or [])))
+
             check("declaring it again is 409",
                   client.post("/collections", headers=headers,
                               json={"name": group}).status_code == 409)
+
             check("and 409 case-insensitively, so 'Group' cannot sit beside 'group'",
                   client.post("/collections", headers=headers,
                               json={"name": group.upper()}).status_code == 409)
+
             for bad, why in (("", "empty"), ("a/b", "a path separator"),
                              ("a\nb", "a control character")):
-                refused = client.post("/collections", headers=headers, json={"name": bad})
+                refused = client.post(
+                    "/collections", headers=headers, json={"name": bad}
+                )
                 check(f"a name with {why} is 400, not stored",
-                      refused.status_code == 400, f"{bad!r} -> {refused.status_code}")
+                      refused.status_code == 400,
+                      f"{bad!r} -> {refused.status_code}")
+
             check("a viewer may read collections",
                   client.get("/collections", headers=viewer_headers).status_code == 200)
+
             check("a viewer may not create one (403, not 401)",
                   client.post("/collections", headers=viewer_headers,
                               json={"name": "nope"}).status_code == 403)
 
-            assigned = client.post(f"/collections/{group}/sources", headers=headers,
-                                   json={"source_ids": [moved_source["source_id"], "not-real"]})
-            body = assigned.json() if assigned.status_code == 200 else {}
-            check("sources can be filed under a collection, one request for many",
-                  assigned.status_code == 200 and body.get("moved") == 1
-                  and body.get("not_found") == ["not-real"], body)
-            scoped = client.get(f"/sources?collection={group}", headers=headers).json()
-            check("and a scoped listing then returns only that collection",
-                  scoped.get("count") == 1
-                  and scoped["sources"][0]["source_id"] == moved_source["source_id"],
-                  scoped.get("count"))
-
             check("renaming the default collection is refused (400)",
                   client.patch("/collections/general", headers=headers,
                                json={"name": "everything"}).status_code == 400)
+
             check("renaming an unknown collection is 404",
                   client.patch("/collections/not-here", headers=headers,
                                json={"name": "x"}).status_code == 404)
+
             check("renaming onto an existing collection is 409",
                   client.patch(f"/collections/{group}", headers=headers,
                                json={"name": "general"}).status_code == 409)
-            rename_body = client.patch(f"/collections/{group}", headers=headers,
-                                       json={"name": renamed})
-            check("renaming moves the sources with it",
-                  rename_body.status_code == 200
-                  and rename_body.json().get("sources_moved") == 1
-                  and client.get(f"/sources?collection={renamed}",
-                                 headers=headers).json().get("count") == 1,
-                  rename_body.json())
 
-            deleted = client.delete(f"/collections/{renamed}", headers=headers)
-            deleted_body = deleted.json() if deleted.status_code == 200 else {}
-            check("deleting a collection moves its sources out and deletes none",
-                  deleted.status_code == 200 and deleted_body.get("sources_moved") == 1
-                  and deleted_body.get("sources_deleted") == 0
-                  and deleted_body.get("moved_to") == "general", deleted_body)
-            after = client.get("/sources", headers=headers).json()
-            still_there = [row for row in after.get("sources") or []
-                           if row["source_id"] == moved_source["source_id"]]
-            check("the source itself survives, back in the default collection",
-                  len(still_there) == 1 and still_there[0]["collection"] == "general"
-                  and after.get("count") == sources_before.get("count"),
-                  {"count": after.get("count"), "before": sources_before.get("count")})
-            detail = client.get(f"/source/{moved_source['source_id']}", headers=headers)
-            check("and so do its indexed items",
-                  detail.status_code == 200 and bool(detail.json().get("items")),
-                  detail.status_code)
+            if movable_source is not None:
+                source_id = movable_source["source_id"]
+
+                assigned = client.post(
+                    f"/collections/{group}/sources",
+                    headers=headers,
+                    json={"source_ids": [source_id, "not-real"]},
+                )
+                body = assigned.json() if assigned.status_code == 200 else {}
+
+                check("sources can be filed under a collection, one request for many",
+                      assigned.status_code == 200
+                      and body.get("moved") == 1
+                      and body.get("not_found") == ["not-real"],
+                      body)
+
+                scoped = client.get(
+                    f"/sources?collection={group}", headers=headers
+                ).json()
+                check("and a scoped listing then returns only that collection",
+                      scoped.get("count") == 1
+                      and scoped["sources"][0]["source_id"] == source_id,
+                      scoped.get("count"))
+
+                rename_body = client.patch(
+                    f"/collections/{group}",
+                    headers=headers,
+                    json={"name": renamed},
+                )
+                if rename_body.status_code == 200:
+                    owned_collections.discard(group)
+                    owned_collections.add(renamed)
+                check("renaming moves the sources with it",
+                      rename_body.status_code == 200
+                      and rename_body.json().get("sources_moved") == 1
+                      and client.get(
+                          f"/sources?collection={renamed}", headers=headers
+                      ).json().get("count") == 1,
+                      rename_body.json())
+
+                deleted = client.delete(
+                    f"/collections/{renamed}", headers=headers
+                )
+                deleted_body = deleted.json() if deleted.status_code == 200 else {}
+
+                check("deleting a collection moves its sources out and deletes none",
+                      deleted.status_code == 200
+                      and deleted_body.get("sources_moved") == 1
+                      and deleted_body.get("sources_deleted") == 0
+                      and deleted_body.get("moved_to") == "general",
+                      deleted_body)
+
+                after = client.get("/sources", headers=headers).json()
+                still_there = [
+                    row for row in (after.get("sources") or [])
+                    if row["source_id"] == source_id
+                ]
+
+                check("the source itself survives, back in the default collection",
+                      len(still_there) == 1
+                      and still_there[0]["collection"] == "general"
+                      and after.get("count") == sources_before.get("count"),
+                      {"count": after.get("count"),
+                       "before": sources_before.get("count")})
+
+                detail = client.get(f"/source/{source_id}", headers=headers)
+                check("and so do its indexed items",
+                      detail.status_code == 200
+                      and bool(detail.json().get("items")),
+                      detail.status_code)
+            else:
+                print("        SKIP: source-movement integration checks "
+                      "(no source in the default collection)")
+
+                rename_body = client.patch(
+                    f"/collections/{group}",
+                    headers=headers,
+                    json={"name": renamed},
+                )
+                if rename_body.status_code == 200:
+                    owned_collections.discard(group)
+                    owned_collections.add(renamed)
+                check("an empty collection can be renamed",
+                      rename_body.status_code == 200
+                      and rename_body.json().get("sources_moved") == 0,
+                      rename_body.json())
+
+                deleted = client.delete(
+                    f"/collections/{renamed}", headers=headers
+                )
+                deleted_body = deleted.json() if deleted.status_code == 200 else {}
+
+                check("deleting an empty collection moves and deletes no sources",
+                      deleted.status_code == 200
+                      and deleted_body.get("sources_moved") == 0
+                      and deleted_body.get("sources_deleted") == 0,
+                      deleted_body)
+
+                after = client.get("/sources", headers=headers).json()
+                check("the source listing remains unchanged without a corpus",
+                      after.get("sources") == sources_before.get("sources")
+                      and after.get("count") == sources_before.get("count"),
+                      {"count": after.get("count"),
+                       "before": sources_before.get("count")})
+
             check("deleting the default collection is refused (400)",
-                  client.delete("/collections/general", headers=headers).status_code == 400)
+                  client.delete("/collections/general",
+                                headers=headers).status_code == 400)
+
             check("deleting an unknown collection is 404",
-                  client.delete("/collections/not-here", headers=headers).status_code == 404)
+                  client.delete("/collections/not-here",
+                                headers=headers).status_code == 404)
+
         finally:
-            for name in (group, renamed):
+            # Deleting either temporary collection is safe: the API moves
+            # any remaining sources back to the default collection.
+            for name in sorted(owned_collections):
                 client.delete(f"/collections/{name}", headers=headers)
-            client.post(f"/collections/{original_collection}/sources", headers=headers,
-                        json={"source_ids": [moved_source["source_id"]]})
-            if original_collection != "general":
-                client.delete(f"/collections/{original_collection}", headers=headers)
+
         check("the index is left exactly as the collections block found it",
               client.get("/collections", headers=headers).json().get("collections")
               == collections_before,

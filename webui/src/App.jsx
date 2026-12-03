@@ -8,18 +8,20 @@ import History from './components/History.jsx'
 import Shortcuts from './components/Shortcuts.jsx'
 import Overview from './components/Overview.jsx'
 import useKeyboardShortcuts from './hooks/useKeyboardShortcuts.js'
+import { CursorGlow, StrumText, useScrollBend } from './motion.jsx'
 
 const TABS = [
-  { id: 'ask', label: 'Ask' },
-  { id: 'history', label: 'History' },
-  { id: 'sources', label: 'Sources' },
-  { id: 'health', label: 'Health & build' },
+  { id: 'ask', label: 'Ask', sub: 'Ask the corpus' },
+  { id: 'history', label: 'History', sub: 'Past conversations' },
+  { id: 'sources', label: 'Sources', sub: 'Indexed documents' },
+  { id: 'health', label: 'Health & build', sub: 'System status' },
   // Appended rather than put first: Ask stays Alt+1 and the default tab, so the
   // shortcuts the documentation and the overlay have always advertised do not move.
-  { id: 'overview', label: 'Overview' },
+  { id: 'overview', label: 'Overview', sub: 'The room at a glance' },
 ]
 
 export default function App() {
+  useScrollBend()
   const [session, setSession] = useState(() => readSession())
   const [ready, setReady] = useState(false)
   const [tab, setTab] = useState('ask')
@@ -96,9 +98,10 @@ export default function App() {
   const user = session.user
   if (!user) {
     return (
-      <div className="shell">
+      <>
+        <CursorGlow />
         <Login onLogin={onLogin} />
-      </div>
+      </>
     )
   }
 
@@ -106,10 +109,13 @@ export default function App() {
 
   return (
     <div className="shell">
+      <CursorGlow />
       <header className="top">
         <div className="brand">
           <span className="mark" aria-hidden="true" />
-          <h1>Evidence AI</h1>
+          <h1>
+            <StrumText text="Evidence AI" />
+          </h1>
           <span className="tag">cited answers from documents, images and audio — offline</span>
         </div>
         <div className="session">
@@ -121,18 +127,22 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="tabs" role="tablist">
-        {TABS.map((t) => (
+      <nav className="tabs shelf" role="tablist" aria-label="The library shelf">
+        {TABS.map((t, i) => (
           <button
             key={t.id}
             role="tab"
+            className={`book spine-${(i % 5) + 1}`}
             aria-selected={tab === t.id}
             title={`Alt+${TABS.indexOf(t) + 1}`}
             onClick={() => setTab(t.id)}
           >
-            {t.label}
+            <span className="book-no">{String(i + 1).padStart(2, '0')}</span>
+            <span className="book-name">{t.label}</span>
+            <span className="book-sub">{t.sub}</span>
           </button>
         ))}
+        <span className="shelf-lean" aria-hidden="true" />
       </nav>
 
       {tab === 'ask' && <Ask can={can} role={user.role} focusSignal={focusSignal} />}
